@@ -1,0 +1,24 @@
+{
+	"name": "@earendil-works/pi-agent-eval-dashboard",
+	"private": true,
+	"version": "0.83.0",
+	"type": "module",
+	"scripts": {
+		"clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+		"dev": "vite",
+		"build": "tsc --noEmit && vite build",
+		"preview": "vite preview"
+	},
+	"dependencies": {
+		"react": "19.1.0",
+		"react-dom": "19.1.0",
+		"xlsx": "0.18.5"
+	},
+	"devDependencies": {
+		"@types/react": "19.1.6",
+		"@types/react-dom": "19.1.6",
+		"@vitejs/plugin-react": "4.4.1",
+		"typescript": "5.8.3",
+		"vite": "6.3.5"
+	}
+}

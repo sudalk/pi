@@ -42,3 +42,9 @@ plans/
 .pi/hf-sessions/
 .pi/hf-sessions-backup/
 collect.sh
+
+# Local evaluation data and traces
+.agent-eval/
+.codeflicker/
+eval-demo/sessions/
+eval-demo/traces/

@@ -1,0 +1,20 @@
+storage:
+  backend: jsonl
+  directory: .data/sessions
+
+traces:
+  directory: .data/traces
+
+agents:
+  customer-service:
+    description: 中文客服小助手，负责产品咨询、问题排查和人工升级引导
+    model:
+      provider: deepseek
+      modelId: deepseek-v4-flash
+    thinkingLevel: off
+    systemPrompt:
+      file: customer-service.prompt.md
+    limits:
+      maxTurns: 12
+      maxTokens: 16000
+      timeoutMs: 120000

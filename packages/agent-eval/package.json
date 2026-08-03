@@ -1,0 +1,33 @@
+{
+	"name": "@earendil-works/pi-agent-eval",
+	"version": "0.83.0",
+	"description": "Standalone evaluation platform for configurable pi agents",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"bin": {
+		"pi-agent-eval": "./dist/cli.js"
+	},
+	"files": ["dist", "README.md", "docs"],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "tsgo -p tsconfig.build.json && shx chmod +x dist/cli.js",
+		"test": "vitest --run"
+	},
+	"license": "MIT",
+	"engines": { "node": ">=22.19.0" },
+	"dependencies": {
+		"@earendil-works/pi-ai": "^0.83.0",
+		"@earendil-works/pi-custom-agent": "^0.83.0"
+	},
+	"devDependencies": {
+		"shx": "0.4.0",
+		"vitest": "4.1.9"
+	}
+}
