@@ -1,0 +1,40 @@
+# 本地生活服务商智能小助手 —— 配置骨架
+# 使用方式：
+#   1. 把 knowledge-tool.mjs 里的 KB_API_URL / KB_API_KEY / 请求参数改成你的知识检索接口
+#   2. 按需调整 skills/knowledge-base/SKILL.md 和 prompt.md
+#   3. 运行：node main.mjs            （终端聊天）
+#       或：node main.mjs serve       （HTTP/SSE 服务，供前端/评测平台调用）
+
+# 知识检索工具通过 MCP 提供（pi-agent CLI 只注册内置工具，自定义工具需走 MCP）
+mcpServers:
+  knowledge-base:
+    transport: stdio
+    command: node
+    args: [knowledge-mcp.mjs]
+    cwd: .
+
+storage:
+  backend: jsonl
+  directory: .data/sessions
+
+traces:
+  directory: .data/traces
+
+agents:
+  local-service-assistant:
+    description: 本地生活服务商智能小助手：引导用户办理业务、基于知识库答疑
+    model:
+      provider: deepseek
+      modelId: deepseek-v4-flash
+    thinkingLevel: off
+    systemPrompt:
+      file: prompt.md
+    mcp:
+      - server: knowledge-base
+        tools: [knowledge_search]
+    skills:
+      - skills/knowledge-base
+    limits:
+      maxTurns: 12
+      maxTokens: 16000
+      timeoutMs: 120000

@@ -29,6 +29,8 @@ export type {
 	CustomAgentTool,
 	CustomAgentToolContext,
 	CustomSessionStore,
+	ExecutionEnvFactory,
+	ExecutionEnvFactoryResult,
 	LoadedSkill,
 	McpCallResult,
 	McpConnection,
@@ -43,6 +45,8 @@ export type {
 	ResolvedCustomAgentConfig,
 	SessionBinding,
 	SessionDescriptor,
+	SkillBundle,
+	SkillBundleFile,
 	SystemPromptSource,
 	TraceEventType,
 	TranscriptEvent,
@@ -52,13 +56,14 @@ import type { Models } from "@earendil-works/pi-ai";
 import { loadCustomAgentConfig } from "./config.ts";
 import { CustomAgentRuntime } from "./runtime.ts";
 import { InMemoryCustomSessionStore, JsonlCustomSessionStore } from "./session.ts";
-import type { McpConnectionFactory, ResolvedCustomAgentConfig } from "./types.ts";
+import type { ExecutionEnvFactory, McpConnectionFactory, ResolvedCustomAgentConfig } from "./types.ts";
 
 export interface CreateCustomAgentRuntimeFromConfigOptions {
 	config?: ResolvedCustomAgentConfig;
 	configPath?: string;
 	models: Models;
 	cwd?: string;
+	executionEnvFactory?: ExecutionEnvFactory;
 	mcpConnectionFactory?: McpConnectionFactory;
 }
 
@@ -76,6 +81,7 @@ export async function createCustomAgentRuntimeFromConfig(
 	const runtime = new CustomAgentRuntime({
 		models: options.models,
 		sessionStore,
+		executionEnvFactory: options.executionEnvFactory,
 		mcpServers: config.mcpServers,
 		mcpConnectionFactory: options.mcpConnectionFactory,
 		traceDirectory: config.traces.directory,

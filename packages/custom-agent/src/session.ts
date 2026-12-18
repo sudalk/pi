@@ -1,8 +1,7 @@
 import {
-	createInMemorySessionStore,
-	createJsonlSessionStore,
-	createSessionRepository,
+	InMemorySessionRepository,
 	type JsonlSessionMetadata,
+	JsonlSessionRepository,
 	NodeExecutionEnv,
 	type Session,
 	type SessionMetadata,
@@ -19,8 +18,7 @@ function sessionBinding(metadata: Record<string, unknown> | undefined, cwd: stri
 }
 
 export class InMemoryCustomSessionStore implements CustomSessionStore {
-	private readonly store = createInMemorySessionStore();
-	private readonly repository = createSessionRepository({ store: this.store });
+	private readonly repository = new InMemorySessionRepository();
 	private readonly descriptors = new Map<string, SessionDescriptor>();
 	private readonly bindings = new Map<string, SessionBinding>();
 
@@ -77,7 +75,7 @@ export class InMemoryCustomSessionStore implements CustomSessionStore {
 	}
 
 	async dispose(): Promise<void> {
-		await this.store[Symbol.asyncDispose]();
+		await this.repository[Symbol.asyncDispose]();
 		this.descriptors.clear();
 		this.bindings.clear();
 	}
@@ -91,13 +89,11 @@ export class InMemoryCustomSessionStore implements CustomSessionStore {
 
 export class JsonlCustomSessionStore implements CustomSessionStore {
 	private readonly env: NodeExecutionEnv;
-	private readonly store;
 	private readonly repository;
 
 	constructor(options: { cwd: string; sessionsDirectory: string }) {
 		this.env = new NodeExecutionEnv({ cwd: options.cwd });
-		this.store = createJsonlSessionStore({ fs: this.env, sessionsRoot: options.sessionsDirectory });
-		this.repository = createSessionRepository({ store: this.store });
+		this.repository = new JsonlSessionRepository({ fs: this.env, sessionsRoot: options.sessionsDirectory });
 	}
 
 	async create(options: {
@@ -149,7 +145,7 @@ export class JsonlCustomSessionStore implements CustomSessionStore {
 	}
 
 	async dispose(): Promise<void> {
-		await this.store[Symbol.asyncDispose]();
+		await this.repository[Symbol.asyncDispose]();
 		await this.env.cleanup();
 	}
 

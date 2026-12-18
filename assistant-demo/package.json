@@ -1,0 +1,12 @@
+{
+	"name": "provider-sandbox-demo",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"sandbox": "sh scripts/sandbox-demo.sh start",
+		"sandbox:status": "sh scripts/sandbox-demo.sh status",
+		"sandbox:watch": "sh scripts/sandbox-demo.sh watch",
+		"sandbox:show": "sh scripts/sandbox-demo.sh show",
+		"sandbox:clean": "sh scripts/sandbox-demo.sh clean"
+	}
+}

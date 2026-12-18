@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
 	AgentHarness,
 	type AgentHarnessEvent,
@@ -7,6 +9,7 @@ import {
 	createEditTool,
 	createReadTool,
 	createWriteTool,
+	type ExecutionEnv,
 	formatSkillsForSystemPrompt,
 	loadSkills,
 	type Session,
@@ -33,7 +36,11 @@ import type {
 	CustomAgentTool,
 	CustomAgentToolContext,
 	CustomSessionStore,
+	ExecutionEnvFactory,
+	ExecutionEnvFactoryResult,
 	ResolvedAgentDefinition,
+	SkillBundle,
+	SkillBundleFile,
 } from "./types.ts";
 
 type DelegationContext = "fork" | "fresh" | "summary";
@@ -82,6 +89,86 @@ function hashDefinition(definition: AgentDefinition): string {
 	return createHash("sha256").update(JSON.stringify(definition)).digest("hex");
 }
 
+function isExecutionEnvFactoryResult(
+	value: ExecutionEnv | ExecutionEnvFactoryResult,
+): value is ExecutionEnvFactoryResult {
+	return "env" in value;
+}
+
+function skillRelativePath(root: string, path: string): string {
+	const value = relative(root, path);
+	if (value === "" || value.startsWith("..") || isAbsolute(value)) {
+		throw new CustomAgentError("config_invalid", `Skill resource ${path} is outside ${root}`);
+	}
+	return value.split(sep).join("/");
+}
+
+async function collectSkillBundle(env: ExecutionEnv, skill: Skill): Promise<SkillBundle> {
+	const sourceDirectory = dirname(skill.filePath);
+	const files: SkillBundleFile[] = [];
+	const visit = async (directory: string): Promise<void> => {
+		const listed = await env.listDir(directory);
+		if (!listed.ok) {
+			throw new CustomAgentError(
+				"config_invalid",
+				`Failed to list Skill resources at ${directory}: ${listed.error.message}`,
+			);
+		}
+		for (const entry of listed.value.sort((left, right) => left.name.localeCompare(right.name))) {
+			if (entry.kind === "directory") {
+				if (entry.name === ".git" || entry.name === "node_modules") continue;
+				await visit(entry.path);
+				continue;
+			}
+			if (entry.kind === "symlink") {
+				throw new CustomAgentError(
+					"config_invalid",
+					`Skill ${skill.name} contains unsupported symlink ${entry.path}`,
+				);
+			}
+			let handle: Awaited<ReturnType<typeof open>> | undefined;
+			try {
+				handle = await open(entry.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+				const [content, metadata] = await Promise.all([handle.readFile(), handle.stat()]);
+				files.push({
+					relativePath: skillRelativePath(sourceDirectory, entry.path),
+					content,
+					mode: metadata.mode & 0o777,
+					size: content.byteLength,
+					sha256: createHash("sha256").update(content).digest("hex"),
+				});
+			} catch (error) {
+				throw new CustomAgentError(
+					"config_invalid",
+					`Failed to read Skill resource ${entry.path}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			} finally {
+				await handle?.close();
+			}
+		}
+	};
+	await visit(sourceDirectory);
+	files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+	const digest = createHash("sha256");
+	for (const file of files) {
+		digest
+			.update(file.relativePath)
+			.update("\0")
+			.update(file.mode.toString(8))
+			.update("\0")
+			.update(file.sha256)
+			.update("\0");
+	}
+	return {
+		name: skill.name,
+		sourceDirectory,
+		sourceFile: skill.filePath,
+		entryPath: skillRelativePath(sourceDirectory, skill.filePath),
+		sha256: digest.digest("hex"),
+		files,
+	};
+}
+
 function asResolvedDefinition(definition: AgentDefinition): ResolvedAgentDefinition {
 	const systemPrompt = typeof definition.systemPrompt === "string" ? definition.systemPrompt : "";
 	if (!systemPrompt) {
@@ -119,7 +206,7 @@ export class CustomAgentSession {
 	private readonly runtime: CustomAgentRuntime;
 	private readonly definition: ResolvedAgentDefinition;
 	private readonly session: Session;
-	private readonly env: NodeExecutionEnv;
+	private readonly env: ExecutionEnv;
 	private readonly harness: AgentHarness<CustomAgentToolContext, Skill, never, CustomAgentTool>;
 	private readonly listeners = new Set<CustomAgentEventListener>();
 	private readonly activeChildren = new Set<CustomAgentSession>();
@@ -135,6 +222,7 @@ export class CustomAgentSession {
 		definition: ResolvedAgentDefinition;
 		session: Session;
 		cwd: string;
+		env: ExecutionEnv;
 		tools: CustomAgentTool[];
 		skills: Skill[];
 		parentRunId?: string;
@@ -149,7 +237,7 @@ export class CustomAgentSession {
 		this.parentRunId = options.parentRunId;
 		this.depth = options.depth;
 		this.maxSubAgentDepth = options.maxSubAgentDepth;
-		this.env = new NodeExecutionEnv({ cwd: options.cwd });
+		this.env = options.env;
 		const activeToolNames = options.tools.map((tool) => tool.name);
 		this.harness = new AgentHarness({
 			models: this.runtime.models,
@@ -454,11 +542,14 @@ export class CustomAgentRuntime {
 	private readonly tools = new Map<string, CustomAgentTool>();
 	private readonly sessions = new Map<string, CustomAgentSession>();
 	private readonly mcpManager: McpManager;
+	private readonly executionEnvFactory: ExecutionEnvFactory;
 
 	constructor(options: CustomAgentRuntimeOptions) {
 		this.models = options.models;
 		this.sessionStore = options.sessionStore;
 		this.traceDirectory = options.traceDirectory;
+		this.executionEnvFactory =
+			options.executionEnvFactory ?? ((factoryOptions) => new NodeExecutionEnv({ cwd: factoryOptions.cwd }));
 		this.mcpManager = new McpManager({ definitions: options.mcpServers, factory: options.mcpConnectionFactory });
 	}
 
@@ -586,6 +677,7 @@ export class CustomAgentRuntime {
 			depth: options.depth ?? 0,
 			maxSubAgentDepth: this.minimumDepthLimit(options.maxSubAgentDepth, definition.limits?.maxSubAgentDepth),
 			skills: prepared.skills,
+			skillBundles: prepared.skillBundles,
 		});
 	}
 
@@ -644,6 +736,7 @@ export class CustomAgentRuntime {
 				depth,
 				maxSubAgentDepth,
 				skills: prepared.skills,
+				skillBundles: prepared.skillBundles,
 			});
 		} else {
 			child = await this.createSession({
@@ -701,6 +794,7 @@ export class CustomAgentRuntime {
 		depth: number;
 		maxSubAgentDepth?: number;
 		skills: Skill[];
+		skillBundles: SkillBundle[];
 	}): Promise<CustomAgentSession> {
 		const localTools = (options.definition.tools ?? []).map((name) => {
 			const tool = this.tools.get(name);
@@ -714,10 +808,34 @@ export class CustomAgentRuntime {
 			(tool, index) => tools.findIndex((candidate) => candidate.name === tool.name) !== index,
 		);
 		if (duplicate) throw new CustomAgentError("invalid_argument", `Duplicate resolved tool ${duplicate.name}`);
-		const session = new CustomAgentSession({ ...options, runtime: this, tools });
-		await session.initialize();
-		this.sessions.set(session.id, session);
-		return session;
+		const metadata = await options.session.getMetadata();
+		const createdEnv = await this.executionEnvFactory({
+			agentId: options.definition.id,
+			cwd: options.cwd,
+			sessionId: metadata.id,
+			skillBundles: options.skillBundles,
+		});
+		const env = isExecutionEnvFactoryResult(createdEnv) ? createdEnv.env : createdEnv;
+		try {
+			const skillFilePaths = isExecutionEnvFactoryResult(createdEnv) ? createdEnv.skillFilePaths : undefined;
+			const skills = options.skills.map((skill) => {
+				const filePath = skillFilePaths?.[skill.filePath];
+				if (skillFilePaths && !filePath) {
+					throw new CustomAgentError(
+						"config_invalid",
+						`Execution environment did not map Skill ${skill.name} at ${skill.filePath}`,
+					);
+				}
+				return filePath ? { ...skill, filePath } : skill;
+			});
+			const session = new CustomAgentSession({ ...options, skills, runtime: this, tools, env });
+			await session.initialize();
+			this.sessions.set(session.id, session);
+			return session;
+		} catch (error) {
+			await env.cleanup();
+			throw error;
+		}
 	}
 
 	private createDelegateTool(): CustomAgentTool {
@@ -821,12 +939,16 @@ export class CustomAgentRuntime {
 	private async prepareDefinition(
 		definition: ResolvedAgentDefinition,
 		cwd: string,
-	): Promise<{ definition: ResolvedAgentDefinition; skills: Skill[] }> {
-		if (definition.skillPaths.length === 0) return { definition, skills: [] };
+	): Promise<{ definition: ResolvedAgentDefinition; skills: Skill[]; skillBundles: SkillBundle[] }> {
+		if (definition.skillPaths.length === 0) return { definition, skills: [], skillBundles: [] };
 		const resourceEnv = new NodeExecutionEnv({ cwd });
 		let loaded: Awaited<ReturnType<typeof loadSkills>>;
+		let skillBundles: SkillBundle[];
 		try {
 			loaded = await loadSkills(resourceEnv, definition.skillPaths);
+			skillBundles = await Promise.all(
+				loaded.skills.map(async (skill) => await collectSkillBundle(resourceEnv, skill)),
+			);
 		} finally {
 			await resourceEnv.cleanup();
 		}
@@ -841,12 +963,13 @@ export class CustomAgentRuntime {
 			.update(
 				JSON.stringify(
 					loaded.skills
-						.map((skill) => ({
+						.map((skill, index) => ({
 							content: skill.content,
 							description: skill.description,
 							disableModelInvocation: skill.disableModelInvocation,
 							filePath: skill.filePath,
 							name: skill.name,
+							bundleSha256: skillBundles[index]!.sha256,
 						}))
 						.sort((left, right) => left.filePath.localeCompare(right.filePath)),
 				),
@@ -858,6 +981,7 @@ export class CustomAgentRuntime {
 				definitionHash: createHash("sha256").update(definition.definitionHash).update(skillDigest).digest("hex"),
 			},
 			skills: loaded.skills,
+			skillBundles,
 		};
 	}
 

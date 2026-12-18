@@ -1,0 +1,17 @@
+{
+  "applicationId": "SP-2026-0831-001",
+  "providerName": "青禾到家服务有限公司",
+  "requestedTier": "认证服务商",
+  "region": "上海",
+  "annualCooperationAmount": 1800000,
+  "materials": [
+    "营业执照",
+    "法定代表人身份证明",
+    "对公银行账户证明",
+    "服务质量承诺书"
+  ],
+  "declarations": {
+    "blacklisted": false,
+    "materialAuthenticityConfirmed": true
+  }
+}

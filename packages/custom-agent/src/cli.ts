@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
 	type AgentRunResult,
+	type CustomAgentSession,
 	createCustomAgentRuntimeFromConfig,
+	type ExecutionEnvFactory,
 	loadCustomAgentConfig,
 	PiAuthJsonCredentialStore,
 	startCustomAgentServer,
@@ -103,8 +105,48 @@ function printRun(result: AgentRunResult, json: boolean): void {
 		return;
 	}
 	process.stdout.write(`${result.output}\n`);
+	printRunMetadata(result);
+}
+
+function printRunMetadata(result: AgentRunResult): void {
 	process.stdout.write(`session: ${result.sessionId}\nrun: ${result.runId}\n`);
 	if (result.artifacts.trace) process.stdout.write(`trace: ${result.artifacts.trace}\n`);
+}
+
+/**
+ * Run a prompt with live streaming output: text deltas are printed as they
+ * arrive, reasoning deltas in dim gray, and tool executions on their own line.
+ */
+async function runStreaming(session: CustomAgentSession, prompt: string): Promise<AgentRunResult> {
+	let printed = false;
+	const unsubscribe = session.subscribe(({ event }) => {
+		if (event.type === "message_update") {
+			const assistantEvent = event.assistantMessageEvent;
+			if (assistantEvent.type === "text_delta") {
+				process.stdout.write(assistantEvent.delta);
+				printed = true;
+			} else if (assistantEvent.type === "thinking_delta") {
+				process.stdout.write(`\x1b[90m${assistantEvent.delta}\x1b[0m`);
+				printed = true;
+			}
+		} else if (event.type === "tool_execution_start") {
+			process.stdout.write(`[工具: ${event.toolName}]\n`);
+		} else if (event.type === "message_end" && event.message.role === "assistant") {
+			if (printed) process.stdout.write("\n");
+			printed = false;
+		}
+	});
+	try {
+		return await session.run({ prompt });
+	} finally {
+		unsubscribe();
+	}
+}
+
+async function printStreamedRun(session: CustomAgentSession, prompt: string): Promise<void> {
+	const result = await runStreaming(session, prompt);
+	if (result.error) process.stdout.write(`(状态: ${result.error.code})\n`);
+	printRunMetadata(result);
 }
 
 async function chat(
@@ -116,11 +158,20 @@ async function chat(
 	const readline = createInterface({ input: process.stdin, output: process.stdout });
 	try {
 		while (true) {
-			const input = (await readline.question("you> ")).trim();
+			let input: string;
+			try {
+				input = (await readline.question("you> ")).trim();
+			} catch {
+				return; // 输入流关闭（EOF / Ctrl-D）时退出
+			}
 			if (input === ":quit" || input === ":exit") return;
 			if (!input) continue;
-			const result = await session.run({ prompt: input });
-			printRun(result, options.json);
+			if (options.json) {
+				const result = await session.run({ prompt: input });
+				printRun(result, true);
+				continue;
+			}
+			await printStreamedRun(session, input);
 		}
 	} finally {
 		readline.close();
@@ -128,7 +179,10 @@ async function chat(
 	}
 }
 
-export async function main(args = process.argv.slice(2)): Promise<void> {
+export async function main(
+	args = process.argv.slice(2),
+	runtimeOptions: { executionEnvFactory?: ExecutionEnvFactory } = {},
+): Promise<void> {
 	const options = parseArguments(args);
 	const [command, agentId, ...rest] = options.positionals;
 	if (!command || command === "help") {
@@ -146,6 +200,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		configPath: options.configPath,
 		models: builtinModels({ credentials: new PiAuthJsonCredentialStore() }),
 		cwd: options.cwd,
+		executionEnvFactory: runtimeOptions.executionEnvFactory,
 	});
 	try {
 		if (command === "agents") {
@@ -166,12 +221,21 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		}
 		if (command === "run") {
 			if (!agentId || rest.length === 0) throw new Error("run requires <agent> <prompt>");
-			const result = await runtime.run(
-				agentId,
-				{ prompt: rest.join(" ") },
-				{ cwd: options.cwd, sessionId: options.sessionId },
-			);
-			printRun(result, options.json);
+			if (options.json) {
+				const result = await runtime.run(
+					agentId,
+					{ prompt: rest.join(" ") },
+					{ cwd: options.cwd, sessionId: options.sessionId },
+				);
+				printRun(result, true);
+				return;
+			}
+			const session = await runtime.createSession({ agentId, cwd: options.cwd, sessionId: options.sessionId });
+			try {
+				await printStreamedRun(session, rest.join(" "));
+			} finally {
+				if (!options.sessionId) await session.dispose();
+			}
 			return;
 		}
 		if (command === "chat") {

@@ -2,11 +2,11 @@ import type {
 	AgentHarnessEvent,
 	AgentHarnessTool,
 	AgentMessage,
+	ExecutionEnv,
 	Session,
 	Skill,
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import type { NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import type { AssistantMessage, ImageContent, Models, Usage } from "@earendil-works/pi-ai";
 import type { CustomAgentRuntime, CustomAgentSession } from "./runtime.ts";
 
@@ -98,11 +98,50 @@ export interface CustomAgentToolContext {
 	runtime: CustomAgentRuntime;
 	session: CustomAgentSession;
 	run: ActiveRunContext;
-	env: NodeExecutionEnv;
+	env: ExecutionEnv;
 	recordTrace(type: AgentTraceEvent["type"], payload: unknown): void;
 }
 
 export type CustomAgentTool = AgentHarnessTool<CustomAgentToolContext>;
+
+export interface SkillBundleFile {
+	/** POSIX-style path relative to the Skill bundle root. */
+	relativePath: string;
+	/** Immutable file contents captured while preparing the session. */
+	content: Uint8Array;
+	/** Source POSIX permission bits. */
+	mode: number;
+	/** Source file size in bytes. */
+	size: number;
+	/** SHA-256 digest of the source file contents. */
+	sha256: string;
+}
+
+export interface SkillBundle {
+	name: string;
+	/** Absolute host path containing the Skill file and its relative resources. */
+	sourceDirectory: string;
+	/** Absolute host path to the model-visible Skill definition file. */
+	sourceFile: string;
+	/** Path to the Skill definition file relative to sourceDirectory. */
+	entryPath: string;
+	/** SHA-256 digest covering every bundled path and file digest. */
+	sha256: string;
+	files: SkillBundleFile[];
+}
+
+export interface ExecutionEnvFactoryResult {
+	env: ExecutionEnv;
+	/** Maps host Skill definition paths to their corresponding paths inside env. */
+	skillFilePaths: Record<string, string>;
+}
+
+export type ExecutionEnvFactory = (options: {
+	agentId: string;
+	cwd: string;
+	sessionId: string;
+	skillBundles: SkillBundle[];
+}) => ExecutionEnv | ExecutionEnvFactoryResult | Promise<ExecutionEnv | ExecutionEnvFactoryResult>;
 
 export interface CreateSessionOptions {
 	agentId: string;
@@ -269,6 +308,7 @@ export interface McpConnectionFactory {
 export interface CustomAgentRuntimeOptions {
 	models: Models;
 	sessionStore: CustomSessionStore;
+	executionEnvFactory?: ExecutionEnvFactory;
 	mcpConnectionFactory?: McpConnectionFactory;
 	mcpServers?: Record<string, McpServerDefinition>;
 	traceDirectory?: string;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type AppState, loadState } from "./api";
+import { ChatPage } from "./pages/Chat";
 import { DatasetsPage } from "./pages/Datasets";
 import { EvaluatorsPage } from "./pages/Evaluators";
 import { HomePage } from "./pages/Home";
@@ -11,6 +12,7 @@ import type { EvalDatabase } from "./types";
 
 export type View =
 	| { name: "home" }
+	| { name: "chat" }
 	| { name: "datasets" }
 	| { name: "evaluators" }
 	| { name: "standards" }
@@ -27,7 +29,13 @@ export interface PageProps {
 }
 
 const NAV: Array<{ group: string; items: Array<{ id: View["name"]; label: string }> }> = [
-	{ group: "工作台", items: [{ id: "home", label: "总览" }] },
+	{
+		group: "工作台",
+		items: [
+			{ id: "home", label: "总览" },
+			{ id: "chat", label: "对话" },
+		],
+	},
 	{
 		group: "资源",
 		items: [
@@ -48,6 +56,7 @@ const NAV: Array<{ group: string; items: Array<{ id: View["name"]; label: string
 
 const TITLES: Record<string, string> = {
 	home: "总览",
+	chat: "Agent 对话",
 	datasets: "数据集",
 	evaluators: "评分器",
 	standards: "评测标准",
@@ -96,6 +105,8 @@ export function App() {
 	const page = state ? (
 		view.name === "home" ? (
 			<HomePage db={state.database} agents={state.agents} go={go} refresh={refresh} />
+		) : view.name === "chat" ? (
+			<ChatPage db={state.database} agents={state.agents} go={go} refresh={refresh} />
 		) : view.name === "datasets" ? (
 			<DatasetsPage db={state.database} agents={state.agents} go={go} refresh={refresh} />
 		) : view.name === "evaluators" ? (

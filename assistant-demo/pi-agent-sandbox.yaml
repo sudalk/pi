@@ -1,0 +1,23 @@
+storage:
+  backend: jsonl
+  directory: .data/sandbox-sessions
+
+traces:
+  directory: .data/sandbox-traces
+
+agents:
+  provider-sandbox-assistant:
+    description: 在 microsandbox 中审核服务商入驻申请，并生成可校验的审核报告
+    model:
+      provider: deepseek
+      modelId: deepseek-v4-flash
+    thinkingLevel: off
+    systemPrompt:
+      file: sandbox-prompt.md
+    tools: [read, write, edit, bash]
+    skills:
+      - skills/provider-onboarding-audit
+    limits:
+      maxTurns: 16
+      maxTokens: 24000
+      timeoutMs: 180000

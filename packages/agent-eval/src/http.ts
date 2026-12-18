@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCustomAgentConfig } from "@earendil-works/pi-custom-agent";
+import { AgentChatService } from "./chat.ts";
 import type { AgentEvalPlatform } from "./platform.ts";
 import type { DimensionScore, ImportFieldMapping } from "./types.ts";
 
@@ -12,7 +13,7 @@ export interface AgentEvalServer {
 	close(): Promise<void>;
 }
 
-interface AgentCatalogEntry {
+export interface AgentCatalogEntry {
 	id: string;
 	description?: string;
 	model: { provider: string; modelId: string };
@@ -58,7 +59,7 @@ async function findAgentConfigs(directory: string, depth = 0): Promise<string[]>
 	return configs;
 }
 
-async function discoverAgents(searchRoot: string): Promise<AgentCatalogEntry[]> {
+export async function discoverAgents(searchRoot: string): Promise<AgentCatalogEntry[]> {
 	const agents: AgentCatalogEntry[] = [];
 	for (const configPath of await findAgentConfigs(searchRoot)) {
 		try {
@@ -85,6 +86,44 @@ async function discoverAgents(searchRoot: string): Promise<AgentCatalogEntry[]> 
 function send(response: ServerResponse, status: number, value: unknown): void {
 	response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
 	response.end(`${JSON.stringify(value)}\n`);
+}
+
+async function streamChat(chat: AgentChatService, request: IncomingMessage, response: ServerResponse): Promise<void> {
+	let body: Record<string, unknown>;
+	try {
+		body = await readJson(request);
+	} catch (error) {
+		send(response, 400, {
+			error: { code: "invalid_request", message: error instanceof Error ? error.message : String(error) },
+		});
+		return;
+	}
+	const agentId = typeof body.agentId === "string" ? body.agentId : "";
+	const prompt = typeof body.prompt === "string" ? body.prompt : "";
+	const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : undefined;
+	if (!agentId || !prompt) {
+		send(response, 400, { error: { code: "invalid_request", message: "agentId and prompt are required" } });
+		return;
+	}
+	const controller = new AbortController();
+	const abort = (): void => controller.abort();
+	request.once("aborted", abort);
+	response.once("close", abort);
+	if (request.aborted || response.destroyed) controller.abort();
+	try {
+		await chat.stream(response, { agentId, prompt, sessionId }, controller.signal);
+	} catch (error) {
+		if (!response.headersSent) {
+			send(response, 500, {
+				error: { code: "chat_failed", message: error instanceof Error ? error.message : String(error) },
+			});
+		} else if (!response.destroyed) {
+			response.end();
+		}
+	} finally {
+		request.off("aborted", abort);
+		response.off("close", abort);
+	}
 }
 
 function inputRecord(value: unknown): Record<string, unknown> {
@@ -181,6 +220,7 @@ async function serveDashboard(pathname: string, response: ServerResponse): Promi
 async function handle(
 	platform: AgentEvalPlatform,
 	searchRoot: string,
+	chat: AgentChatService,
 	request: IncomingMessage,
 	response: ServerResponse,
 ): Promise<void> {
@@ -190,6 +230,10 @@ async function handle(
 		if (request.method === "GET" && pathname === "/api/state") return send(response, 200, await platform.database());
 		if (request.method === "GET" && pathname === "/api/agents")
 			return send(response, 200, await discoverAgents(searchRoot));
+		if (request.method === "POST" && pathname === "/api/chat/stream") {
+			await streamChat(chat, request, response);
+			return;
+		}
 		if (request.method === "GET" && pathname === "/api/datasets/import-template") {
 			const format = url.searchParams.get("format") === "jsonl" ? "jsonl" : "csv";
 			response.writeHead(200, {
@@ -368,6 +412,8 @@ export async function startAgentEvalServer(options: {
 	configSearchRoot?: string;
 }): Promise<AgentEvalServer> {
 	const host = options.host ?? "127.0.0.1";
+	const searchRoot = options.configSearchRoot ?? process.cwd();
+	const chat = new AgentChatService({ searchRoot });
 	const clients = new Set<ServerResponse>();
 	const unsubscribe = options.platform.subscribe((event) => {
 		for (const client of clients) client.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -385,7 +431,7 @@ export async function startAgentEvalServer(options: {
 			request.on("close", () => clients.delete(response));
 			return;
 		}
-		void handle(options.platform, options.configSearchRoot ?? process.cwd(), request, response);
+		void handle(options.platform, searchRoot, chat, request, response);
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
@@ -401,6 +447,7 @@ export async function startAgentEvalServer(options: {
 		close: async () => {
 			unsubscribe();
 			for (const client of clients) client.end();
+			await chat.dispose();
 			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 		},
 	};

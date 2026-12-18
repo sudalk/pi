@@ -48,3 +48,6 @@ collect.sh
 .codeflicker/
 eval-demo/sessions/
 eval-demo/traces/
+
+# Assistant demo runtime data
+assistant-demo/.data/
